@@ -1,0 +1,69 @@
+services:
+  cockroach:
+    image: cockroachdb/cockroach:v24.2.1
+    command: start-single-node --insecure --http-addr :8081 --listen-addr :26257
+    ports:
+      - "26257:26257"  # SQL
+      - "8081:8081"    # UI HTTP de Cockroach
+    volumes:
+      - crdb-data:/cockroach/cockroach-data
+    healthcheck:
+      # Debe iniciar por "CMD" (formato exec)
+      test: ["CMD", "/cockroach/cockroach", "sql", "--insecure", "-e", "SELECT 1"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  migrate:
+    image: cockroachdb/cockroach:v24.2.1
+    depends_on:
+      cockroach:
+        condition: service_healthy
+    volumes:
+      - ./backend/migrations:/migrations:ro
+    # ¡Importante! Conéctate a host=cockroach (no localhost)
+    command:
+      - sql
+      - --url=postgresql://root@cockroach:26257/defaultdb?sslmode=disable
+      - -f
+      - /migrations/0001_init.sql
+    restart: "no"
+
+  backend:
+    build: ./backend
+    environment:
+      # Puerto del API (interno el server escucha en 8080)
+      - API_PORT=${API_PORT}
+      # Upstream externo (karenai)
+      - SWEC_API_BASE=${SWEC_API_BASE}
+      - SWEC_API_LIST_PATH=${SWEC_API_LIST_PATH}
+      - SWEC_API_TOKEN=${SWEC_API_TOKEN}
+      - SWEC_API_PAGE_SIZE=${SWEC_API_PAGE_SIZE}
+      # DB (si tu app arma el DSN a partir de esto)
+      - CRDB_HOST=${CRDB_HOST}
+      - CRDB_PORT=${CRDB_PORT}
+      - CRDB_DATABASE=${CRDB_DATABASE}
+      - CRDB_USER=${CRDB_USER}
+      - CRDB_PASSWORD=${CRDB_PASSWORD}
+      - CRDB_SSLMODE=${CRDB_SSLMODE}
+      # DSN directo listo (host = cockroach en la red de Docker)
+      - CRDB_CONN=postgres://root@cockroach:26257/stocks?sslmode=disable
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: on-failure
+
+  frontend:
+    build: ./frontend
+    environment:
+      - VITE_API_BASE=http://localhost:${API_PORT:-8080}
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      backend:
+        condition: service_started
+
+volumes:
+  crdb-data:
